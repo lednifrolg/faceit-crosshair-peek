@@ -1,7 +1,9 @@
 /* FACEIT Crosshair Peek - content script
  *
- * Hovering a match row in a CS2 match history fetches that match's advanced
- * scoreboard and renders every player's crosshair.
+ * Renders CS2 crosshairs from the share codes in a match's advanced scoreboard, in three
+ * places: a popup when you hover a match row on a profile, a lineup of all ten players in
+ * the match room, and the profile owner's crosshair from their latest match. All three
+ * share one cache, so a match loaded by any of them is free for the others.
  *
  * Copyright (C) 2026 Filip Tomasovych
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -18,6 +20,7 @@
   const RENDER_SCALE = 5;          // CSS upscale of the pixel-exact canvas
   const REFERENCE_HEIGHT = 1080;   // game resolution the crosshair is drawn for
   const DEFAULT_COOLDOWN_S = 60;   // wait after a 429 that doesn't say how long to wait
+  const UPDATE_DELAY_MS = 50;      // how long to let a burst of page changes settle
 
   const renderer = new CS2CrosshairRenderer();
 
@@ -27,9 +30,18 @@
    * neither. The trailing (?:\/|$) is what admits /players/donk666 alongside its subpages. */
   const PROFILE_PATH = /\/players(?:-modal)?\/([^/]+)(?:\/|$)/;
 
+  /* The profile pages that list matches newest first, which is what makes the first row the
+   * latest match. Other tabs link to matches too (clips, for one) in an order of their own. */
+  const LATEST_FIRST_PATH = /\/players(?:-modal)?\/[^/]+(?:\/cs2(?:\/history)?)?\/?$/;
+
+  /** A CS2 match room, on any of its tabs, capturing the match ID. */
+  const ROOM_PATH = /\/cs2\/room\/([^/]+)/;
+
   // ---------------------------------------------------------------- caching
 
-  const matchCache = new Map();  // matchId -> Promise<{order, scores}>
+  /* In front of MatchStore, which keeps finished matches across pages. This one also
+   * shares requests in flight and remembers matches that will never have stats. */
+  const matchCache = new Map();  // matchId -> Promise<match>, see toMatch()
   const selfIds = new Map();     // nickname -> Promise<playerId|null>
 
   // --------------------------------------------------------------- fetching
@@ -67,15 +79,13 @@
     return undefined;
   };
 
-  function profileNickname() {
-    const m = PROFILE_PATH.exec(location.pathname);
+  function nicknameIn(path) {
+    const m = PROFILE_PATH.exec(path);
     return m ? decodeURIComponent(m[1]) : null;
   }
 
   /** Keyed by nickname, so SPA navigation needs no cache invalidation. */
-  function getSelfId() {
-    const nick = profileNickname();
-    if (!nick) return Promise.resolve(null);
+  function getPlayerId(nick) {
     if (!selfIds.has(nick)) {
       selfIds.set(
         nick,
@@ -90,56 +100,112 @@
     return selfIds.get(nick);
   }
 
-  function getMatch(matchId) {
-    if (matchCache.has(matchId)) return matchCache.get(matchId);
-    if (rateLimit && Date.now() < rateLimit.retryAt) return Promise.reject(rateLimit);
+  /** The player a profile belongs to, or null if they weren't in the match. Matching the
+   *  nickname costs nothing; only a player renamed since then needs the ID lookup. */
+  async function findPlayer(match, nick) {
+    if (!nick) return null;
+    const players = match.teams.flatMap((t) => t.players);
+    const wanted = nick.toLowerCase();
+    const named = players.find((p) => p.nickname.toLowerCase() === wanted);
+    if (named) return named;
+    const id = await getPlayerId(nick);
+    return players.find((p) => p.id === id) ?? null;
+  }
 
-    const id = encodeURIComponent(matchId);
-    const p = (async () => {
-      const [stats, meta] = await Promise.all([
-        getJson(
-          `/api/statistics/v1/cs2/matches/${id}` +
-            `/match-rounds/1/scoreboard-summary?statsType=2`
-        ).catch((err) => {
-          if (err.status === 429) rateLimit = err;
-          throw err;
-        }),
-        getJson(`/api/match/v4/match/${id}`).catch(() => null),
-      ]);
+  /** What the match room knows about a match: whether it's over, and who is on which side. */
+  function getLobby(matchId) {
+    return getJson(`/api/match/v4/match/${encodeURIComponent(matchId)}`)
+      .then(({ payload }) => ({
+        finished: payload.state === "FINISHED",
+        teams: [payload.teams?.faction1, payload.teams?.faction2]
+          .filter(Boolean)
+          .map((t) => ({ name: t.name ?? null, roster: t.roster ?? [] })),
+      }))
+      .catch(() => null);
+  }
 
-      const nicknames = new Map(); // playerId -> nickname
-      const factions = meta?.payload?.teams ?? {};
-      for (const faction of Object.values(factions)) {
-        for (const member of faction?.roster ?? []) {
-          nicknames.set(member.id, member.nickname);
-        }
-      }
+  function getScoreboard(matchId) {
+    return getJson(
+      `/api/statistics/v1/cs2/matches/${encodeURIComponent(matchId)}` +
+        `/match-rounds/1/scoreboard-summary?statsType=2`
+    ).catch((err) => {
+      if (err.status === 429) rateLimit = err;
+      throw err;
+    });
+  }
 
-      const teams = stats?.payload?.cs2?.teams ?? [];
-      const order = teams.map((team) =>
-        (team.players ?? []).map((pl) => {
-          const playerId = pick(pl, "playerId", "player_id");
+  /** Merges both responses into what gets rendered and stored. Teams and players come out in
+   *  the order the match room lists them; the scoreboard's own order is arbitrary. */
+  function toMatch(scoreboard, lobby) {
+    const sides = lobby?.teams ?? [];
+    const roster = sides.flatMap((t) => t.roster);
+    const nicknames = new Map(roster.map((m) => [m.id, m.nickname]));
+    const seat = (player) => roster.findIndex((m) => m.id === player.id);
+
+    const teams = (scoreboard?.payload?.cs2?.teams ?? [])
+      .filter((team) => team.players?.length)
+      .map((team) => {
+        const players = team.players.map((pl) => {
+          const id = pick(pl, "playerId", "player_id");
           const stat = pl.stats ?? {};
           return {
-            id: playerId,
+            id,
             crosshair: pl.crosshair || null,
-            nickname: nicknames.get(playerId) ?? playerId?.slice(0, 8) ?? "unknown",
+            nickname: nicknames.get(id) ?? id?.slice(0, 8) ?? "unknown",
             kills: pick(stat, "kills", "Kills"),
             deaths: pick(stat, "deaths", "Deaths"),
           };
-        })
-      );
+        });
+        players.sort((a, b) => seat(a) - seat(b));
+        const side = sides.findIndex((t) =>
+          t.roster.some((m) => players.some((p) => p.id === m.id))
+        );
+        return { side, name: sides[side]?.name ?? null, score: team.score, players };
+      })
+      .sort((a, b) => a.side - b.side);
 
-      const scores = teams.map((t) => t.score);
-      return { order, scores };
-    })();
+    return { finished: lobby?.finished ?? false, teams };
+  }
 
+  const hasCrosshairs = (match) =>
+    match.teams.some((t) => t.players.some((p) => p.crosshair));
+
+  /** Rejections from FACEIT carry the match's `lobby`, for callers that explain them. */
+  async function loadMatch(matchId) {
+    const saved = await MatchStore.read(matchId);
+    if (saved) return saved;
+    if (rateLimit && Date.now() < rateLimit.retryAt) {
+      const { message, status, retryAt } = rateLimit;
+      throw Object.assign(new Error(message), { status, retryAt });
+    }
+
+    const lobbyRequest = getLobby(matchId);
+    try {
+      const scoreboard = await getScoreboard(matchId);
+      const match = toMatch(scoreboard, await lobbyRequest);
+      // Only what can't change any more: a match still being played or parsed would
+      // otherwise be stuck half-empty for good.
+      if (match.finished && hasCrosshairs(match)) MatchStore.write(matchId, match);
+      return match;
+    } catch (err) {
+      err.lobby = await lobbyRequest;
+      throw err;
+    }
+  }
+
+  function getMatch(matchId) {
+    if (matchCache.has(matchId)) return matchCache.get(matchId);
+    const p = loadMatch(matchId);
     matchCache.set(matchId, p);
-    // A 404 is permanent - FACEIT never parsed that demo - so keep the rejection cached
-    // and let repeat hovers resolve for free. Anything else may be transient: allow a retry.
-    p.catch((err) => {
-      if (err?.status !== 404) matchCache.delete(matchId);
-    });
+
+    // A 404 on a finished match is permanent - FACEIT never parsed that demo - so keep the
+    // rejection cached and let repeat lookups resolve for free. Anything else may be
+    // transient or simply too early: allow another try.
+    const forget = () => matchCache.delete(matchId);
+    p.then(
+      (match) => match.finished || forget(),
+      (err) => (err?.status === 404 && err.lobby?.finished) || forget()
+    );
     return p;
   }
 
@@ -218,6 +284,40 @@
     return wrap;
   }
 
+  /** Copies `share` on click and confirms it in `label`, the button itself by default. */
+  function copyOnClick(button, share, label = button) {
+    // Read once, up front: two clicks inside the restore window would otherwise capture
+    // "copied!" and strand it there.
+    const text = label.textContent;
+    let restoreTimer = null;
+    button.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      navigator.clipboard
+        .writeText(share)
+        .then(() => {
+          clearTimeout(restoreTimer);
+          label.textContent = "copied!";
+          button.classList.add("fcp-copied");
+          restoreTimer = setTimeout(() => {
+            label.textContent = text;
+            button.classList.remove("fcp-copied");
+          }, 900);
+        })
+        .catch(() => {}); // rejects when the document isn't focused
+    });
+  }
+
+  function codeButton(share) {
+    const code = document.createElement("button");
+    code.className = "fcp-code";
+    code.type = "button";
+    code.textContent = share ?? "no code";
+    code.disabled = !share;
+    if (share) copyOnClick(code, share);
+    return code;
+  }
+
   function playerRow(player, isSelf) {
     const row = document.createElement("div");
     row.className = "fcp-player" + (isSelf ? " fcp-self" : "");
@@ -234,35 +334,7 @@
         ? `${player.kills}/${player.deaths}`
         : "";
 
-    const art = crosshairNode(player.crosshair);
-
-    // Restore from `share`, never from the button's own text: two clicks inside the
-    // restore window would otherwise capture "copied!" and strand it there.
-    const share = player.crosshair;
-    const code = document.createElement("button");
-    code.className = "fcp-code";
-    code.type = "button";
-    code.textContent = share ?? "no code";
-    code.disabled = !share;
-    let restoreTimer = null;
-    code.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      navigator.clipboard
-        .writeText(share)
-        .then(() => {
-          clearTimeout(restoreTimer);
-          code.textContent = "copied!";
-          code.classList.add("fcp-copied");
-          restoreTimer = setTimeout(() => {
-            code.textContent = share;
-            code.classList.remove("fcp-copied");
-          }, 900);
-        })
-        .catch(() => {}); // rejects when the document isn't focused
-    });
-
-    row.append(name, kd, art, code);
+    row.append(name, kd, crosshairNode(player.crosshair), codeButton(player.crosshair));
     return row;
   }
 
@@ -324,8 +396,9 @@
   function failureText(err) {
     if (err?.status === 404) return "no advanced stats for this match";
     if (err?.status === 429) {
-      const minutes = Math.max(1, Math.ceil((err.retryAt - Date.now()) / 60_000));
-      return `FACEIT rate limit reached - try again in ${minutes} min`;
+      const minutes = Math.ceil((err.retryAt - Date.now()) / 60_000);
+      const wait = minutes > 1 ? `in ${minutes} min` : "in a moment";
+      return `FACEIT rate limit reached - try again ${wait}`;
     }
     if (err?.challenged) return "FACEIT wants to check your browser - reload the page";
     if (err?.status === 401 || err?.status === 403) {
@@ -342,9 +415,10 @@
     el.append(status("loading crosshairs…"));
     position(el, anchor);
 
-    let data, selfId;
+    let match, self;
     try {
-      [data, selfId] = await Promise.all([getMatch(matchId), getSelfId()]);
+      match = await getMatch(matchId);
+      self = await findPlayer(match, nicknameIn(location.pathname));
     } catch (err) {
       if (my !== token) return;
       el.textContent = "";
@@ -353,25 +427,25 @@
       position(el, anchor);
       return;
     }
+    view?.onMatchLoaded?.(matchId);
     if (my !== token) return;
 
     el.textContent = "";
     el.classList.remove("fcp-loading");
 
-    const teams = data.order.filter((t) => t.length);
-    if (!teams.length) {
+    if (!match.teams.length) {
       el.append(status("no advanced stats for this match"));
     } else {
-      teams.forEach((team, i) => {
+      match.teams.forEach((team, i) => {
         const box = document.createElement("div");
         box.className = "fcp-team";
         const head = document.createElement("div");
         head.className = "fcp-team-head";
         head.textContent = `Team ${i + 1}${
-          data.scores?.[i] != null ? ` — ${data.scores[i]}` : ""
+          team.score != null ? ` - ${team.score}` : ""
         }`;
         box.appendChild(head);
-        for (const p of team) box.appendChild(playerRow(p, p.id === selfId));
+        for (const p of team.players) box.appendChild(playerRow(p, p === self));
         el.appendChild(box);
       });
     }
@@ -417,18 +491,227 @@
     hidePopup();
   }
 
+  // ----------------------------------------------------------------- views
+  //
+  // The two features that need no hover: the lineup in a match room and the latest
+  // crosshair on a profile. At most one is active, chosen by the URL. React owns the page
+  // around them and replaces parts of it at will, so a view keeps its node and update()
+  // puts it back whenever it has gone missing.
+  //
+  // Both load on their own, so both ask FACEIT once per visit and take no for an answer.
+
+  let view = null; // { key, path, node, stale, update(), onMatchLoaded?() }
+
+  function closeView() {
+    view?.node?.remove();
+    view = null;
+  }
+
+  /** Elements whose own text is exactly `text`, in document order. */
+  function* elementsWithText(text) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      if (walker.currentNode.data.trim() === text) yield walker.currentNode.parentElement;
+    }
+  }
+
+  // ------------------------------------------------------------ match room
+
+  /* The match banner, which is on every tab of the room: starting from a team name, the
+   * largest block that doesn't also hold the link to the room's Overview tab. Only that
+   * link will do, because the Stats tab has links of its own (/scoreboard/duels and so on)
+   * next to a table that names both teams again. A name can turn up outside the room as
+   * well, hence the preference for the innermost container. */
+  function findBanner(matchId, teamName) {
+    const roomLink = `a[href$="/cs2/room/${CSS.escape(matchId)}"]`;
+    let best = null;
+    for (const el of elementsWithText(teamName)) {
+      let block = el;
+      while (block.parentElement && !block.parentElement.querySelector(roomLink)) {
+        block = block.parentElement;
+      }
+      const root = block.parentElement;
+      if (root && (!best || (root !== best.root && best.root.contains(root)))) {
+        best = { root, block };
+      }
+    }
+    return best?.block ?? null;
+  }
+
+  function lineupTile(player) {
+    const tile = document.createElement("button");
+    tile.className = "fcp-tile";
+    tile.type = "button";
+
+    const name = document.createElement("span");
+    name.className = "fcp-tile-name";
+    name.textContent = player.nickname;
+
+    tile.append(crosshairNode(player.crosshair), name);
+    if (player.crosshair) {
+      tile.title = `${player.nickname}: click to copy ${player.crosshair}`;
+      copyOnClick(tile, player.crosshair, name);
+    } else {
+      tile.title = player.nickname;
+      tile.disabled = true;
+    }
+    return tile;
+  }
+
+  function lineupNode(...children) {
+    const node = document.createElement("div");
+    node.className = "fcp-lineup";
+    node.append(...children);
+    return node;
+  }
+
+  function lineupTeam(team) {
+    const box = document.createElement("div");
+    box.className = "fcp-lineup-team";
+    const head = document.createElement("div");
+    head.className = "fcp-lineup-head";
+    head.textContent = team.name;
+    const tiles = document.createElement("div");
+    tiles.className = "fcp-lineup-tiles";
+    tiles.append(...team.players.map(lineupTile));
+    box.append(head, tiles);
+    return box;
+  }
+
+  function lineupFailure(err, matchId) {
+    const message = status(failureText(err));
+    if (err.status === 404) return lineupNode(message);
+    const retry = document.createElement("button");
+    retry.className = "fcp-retry";
+    retry.type = "button";
+    retry.textContent = "Try again";
+    retry.addEventListener("click", () => openRoom(matchId, location.pathname));
+    return lineupNode(message, retry);
+  }
+
+  async function openRoom(matchId, path) {
+    closeView();
+    let teamName = null;
+    const mine = (view = {
+      key: `room:${matchId}`,
+      path,
+      node: null,
+      stale: false,
+      update() {
+        // Inside the banner's block rather than after it: that block carries the page
+        // margins, which differ between screen widths.
+        if (mine.node && teamName) findBanner(matchId, teamName)?.append(mine.node);
+      },
+    });
+
+    // Before and during a match there are no stats yet and nothing to explain, so only a
+    // finished match gets a message.
+    let node = null;
+    let lobby;
+    try {
+      const match = await getMatch(matchId);
+      lobby = match;
+      if (hasCrosshairs(match)) node = lineupNode(...match.teams.map(lineupTeam));
+      else if (match.finished) node = lineupFailure({ status: 404 }, matchId);
+    } catch (err) {
+      lobby = err.lobby ?? (await getLobby(matchId));
+      if (lobby?.finished) node = lineupFailure(err, matchId);
+    }
+    if (view !== mine) return;
+
+    mine.stale = !lobby?.finished; // worth another look on the next tab change
+    mine.node = node;
+    teamName = lobby?.teams.find((t) => t.name)?.name.trim() ?? null;
+    mine.update();
+  }
+
+  // -------------------------------------------------------- latest crosshair
+
+  /** The profile's sidebar and the player card in it, found by the nickname heading. */
+  function findPlayerCard(nick) {
+    const wanted = nick.toLowerCase();
+    for (const heading of document.querySelectorAll("aside h1")) {
+      if (heading.textContent.trim().toLowerCase() !== wanted) continue;
+      const aside = heading.closest("aside");
+      let card = heading;
+      while (card.parentElement !== aside) card = card.parentElement;
+      return { aside, card };
+    }
+    return null;
+  }
+
+  function latestNode(share) {
+    const node = document.createElement("div");
+    node.className = "fcp-latest";
+    const label = document.createElement("div");
+    label.className = "fcp-latest-label";
+    label.textContent = "Last match crosshair";
+    const text = document.createElement("div");
+    text.className = "fcp-latest-text";
+    text.append(label, codeButton(share));
+    node.append(crosshairNode(share), text);
+    return node;
+  }
+
+  function openProfile(nick, path) {
+    closeView();
+    let tried = null;    // the match last looked up
+    let settled = false; // that lookup was final, successful or not
+
+    const mine = (view = {
+      key: `profile:${nick}`,
+      path,
+      node: null,
+      stale: false,
+      update() {
+        const found = findPlayerCard(nick);
+        if (!found) return;
+        if (mine.node) {
+          found.card.after(mine.node);
+          return;
+        }
+        if (settled || !LATEST_FIRST_PATH.test(location.pathname)) return;
+        const row = found.aside.parentElement.querySelector(MATCH_LINK);
+        const matchId = row && matchIdOf(row);
+        if (matchId && matchId !== tried) load(matchId);
+      },
+      // A hover got through where the automatic lookup didn't, so use what it fetched.
+      onMatchLoaded(matchId) {
+        if (settled && !mine.node && matchId === tried) load(matchId);
+      },
+    });
+
+    async function load(matchId) {
+      tried = matchId;
+      let player = null;
+      try {
+        player = await findPlayer(await getMatch(matchId), nick);
+        // Not in their own latest match: the rows are still those of the profile we came
+        // from. Stay unsettled, so this profile's rows get their turn.
+        settled = player !== null;
+      } catch {
+        settled = true;
+      }
+      if (view !== mine || !player?.crosshair) return;
+      mine.node = latestNode(player.crosshair);
+      mine.update();
+    }
+
+    mine.update();
+  }
+
   // ------------------------------------------------------------- activation
   //
   // The manifest has to match all of www.faceit.com: the site is an SPA, so a content script
-  // scoped to the profile paths would never inject when you reach a profile by clicking
-  // through from anywhere else. Everything below keeps that from costing anything: off a
-  // profile the only thing alive is the single `navigate` listener below - no hover or
-  // scroll handlers, no injected DOM, no timers, no work per event. There is no service
-  // worker, no storage and no polling either, so an idle FACEIT tab runs nothing at all.
+  // scoped to the paths we care about would never inject when you reach one by clicking
+  // through from anywhere else. Everything below keeps that from costing anything: off
+  // profiles and match rooms the only thing alive is the single `navigate` listener below -
+  // no hover or scroll handlers, no observer, no injected DOM, no timers. There is no
+  // service worker and no polling either, so an idle FACEIT tab runs nothing at all.
   //
-  // The gate deliberately covers a whole profile rather than just the match history: the
-  // overview lists recent matches too, and both it and the history use the same row links.
-  // A profile tab with no match rows costs a `closest()` miss per mouseover, which is
+  // The hover gate deliberately covers a whole profile rather than just the match history:
+  // the overview lists recent matches too, and both it and the history use the same row
+  // links. A profile tab with no match rows costs a `closest()` miss per mouseover, which is
   // cheaper than trying to enumerate which subpages happen to list matches today.
 
   let listening = false;
@@ -450,7 +733,40 @@
     destroyPopup();
   }
 
-  const syncFor = (path) => (PROFILE_PATH.test(path) ? attach() : detach());
+  /* React renders in bursts, so look once per burst rather than once per mutation. While
+   * the view's node is in the page, which is nearly always, this is one property read. */
+  let updateTimer = null;
+  const observer = new MutationObserver(() => {
+    if (updateTimer || view?.node?.isConnected) return;
+    updateTimer = setTimeout(() => {
+      updateTimer = null;
+      if (!view?.node?.isConnected) view?.update();
+    }, UPDATE_DELAY_MS);
+  });
+
+  function syncView(path) {
+    const nick = nicknameIn(path);
+    const matchId = ROOM_PATH.exec(path)?.[1];
+    const key = nick ? `profile:${nick}` : matchId ? `room:${matchId}` : null;
+    // Compare paths too: the site also replaces history entries without going anywhere, and
+    // that must not turn a match in progress into a stream of requests.
+    if (view?.key === key && !(view.stale && view.path !== path)) return;
+
+    if (!key) {
+      observer.disconnect();
+      closeView();
+      return;
+    }
+    observer.observe(document.body, { childList: true, subtree: true });
+    if (nick) openProfile(nick, path);
+    else openRoom(matchId, path);
+  }
+
+  function syncFor(path) {
+    if (PROFILE_PATH.test(path)) attach();
+    else detach();
+    syncView(path);
+  }
 
   if (typeof navigation !== "undefined") {
     // `navigate` fires before location updates, so read the destination rather than
@@ -459,7 +775,11 @@
     navigation.addEventListener("navigate", (e) => {
       let path = location.pathname;
       try {
-        path = new URL(e.destination.url).pathname;
+        const url = new URL(e.destination.url);
+        // Demo downloads fire this too, and leave the page exactly where it was. Leaving
+        // for another site unloads it, so there is nothing to clean up either.
+        if (e.downloadRequest != null || url.origin !== location.origin) return;
+        path = url.pathname;
       } catch {
         // Some navigation types carry a url we can't parse; falling back to the current
         // path is better than throwing out of the listener and stranding the gate.
@@ -470,6 +790,8 @@
   } else {
     // No Navigation API to tell us about SPA route changes, so stay attached and let the
     // per-event path check in onOver do the gating. Correctness first, cheapness second.
+    // The views then only cover the page the tab was opened on.
     attach();
+    syncView(location.pathname);
   }
 })();

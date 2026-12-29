@@ -1,12 +1,16 @@
 # FACEIT Crosshair Peek
 
-A Chrome extension that shows every player's CS2 crosshair when you hover a match on a
-FACEIT profile — rendered, not just the share code.
+A Chrome extension that shows every player's CS2 crosshair on FACEIT - rendered, not just
+the share code:
+
+- **In the match room**, all ten crosshairs sit under the match banner, on every tab.
+- **On a match row**, hovering it on any profile pops up the same ten.
+- **On a profile**, the player's crosshair from their latest match is under their card.
 
 FACEIT already stores each player's crosshair per match, but it's buried: open the
 match room, switch to Stats, switch to the Advanced tab, and copy a code that means
-nothing until you paste it into the game. This puts the rendered crosshair one hover
-away, for all ten players at once.
+nothing until you paste it into the game. This puts the rendered crosshairs where you are
+already looking, for all ten players at once.
 
 ![screenshot](docs/screenshot.png)
 
@@ -17,7 +21,8 @@ away, for all ten players at once.
 3. **Load unpacked** → select the `src/` folder.
 4. Open any profile, e.g. `https://www.faceit.com/en/players/donk666`, and hover one of
    the recent matches — or the full history at
-   `https://www.faceit.com/en/players/donk666/cs2/history`.
+   `https://www.faceit.com/en/players/donk666/cs2/history`. Click a match to see the lineup
+   in its room.
 
 There is no build step. `src/` is the extension.
 
@@ -31,13 +36,23 @@ GET /api/statistics/v1/cs2/matches/{matchId}/match-rounds/1/scoreboard-summary?s
     → payload.cs2.teams[].players[].crosshair      "CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx"
 
 GET /api/match/v4/match/{matchId}
-    → payload.teams.{faction1,faction2}.roster[]   nicknames, avatars
+    → payload.state                                FINISHED once it's over
+    → payload.teams.{faction1,faction2}            team names, roster[] with nicknames
 ```
 
 `statsType=1` is the General tab and carries no crosshair field; `statsType=2` is the
 Advanced tab and does. Match IDs come straight out of the page DOM
 (`a[href*="/cs2/room/"]`), which is the same row link on the overview and the history, so a
-hover costs exactly one round trip. Responses are cached per match ID for the life of the page.
+hover costs exactly one round trip. The latest match on a profile is simply the first of those
+rows, so finding it costs nothing extra.
+
+All three features read through one cache, `src/matchStore.js`. A finished match never
+changes, so once any of them has loaded it, the others get it without a request - in another
+tab and after a restart too. The newest 500 matches are kept, about 1 MB. Matches that are
+still being played, or have no crosshairs yet, are not stored.
+
+The match room and the profile load on their own, so they ask once per visit and leave it at
+that. If the latest match can't be loaded, the profile just doesn't show a crosshair.
 
 Decoding and drawing live in `src/crosshairRenderer.js`, which implements the real CS2
 pixel math (`yresScale = height / 480`, round-to-even bar sizing) rather than
@@ -46,14 +61,17 @@ approximating it — so the preview matches what the player actually sees at 108
 ## Footprint
 
 The extension is scoped to `https://www.faceit.com/*` and cannot run on any other site —
-Chrome never injects it elsewhere. It has no background service worker, no storage, no
-permissions block and no telemetry, so an idle tab runs nothing.
+Chrome never injects it elsewhere. It has no background service worker and no telemetry, so
+an idle tab runs nothing. Its one permission is `storage`, for the match cache: match IDs,
+team names, scores, and each player's FACEIT ID, nickname, kills, deaths and share code. That
+stays on your computer and goes away with the extension.
 
 Within faceit.com it has to be injected on every page, because the site is an SPA and a
 narrower match pattern would never fire when you click through to a profile. It compensates
-at runtime: listeners are attached only while you are actually on a player profile and
-removed again when you leave, and the only network requests are the two made when you hover
-a match row. Responses are cached per match ID and die with the tab.
+at runtime: listeners are attached only while you are actually on a player profile or in a
+match room and removed again when you leave, and the only network requests are the two per
+match that isn't cached yet, plus a player ID lookup when someone has changed their nickname
+since the match.
 
 ## Known quirks
 
@@ -80,7 +98,8 @@ a match row. Responses are cached per match ID and die with the tab.
   code" rather than a crosshair. The underlying decoder silently substitutes its own defaults
   in that case, and showing those would mean displaying a crosshair that isn't the player's.
 - **FACEIT's CSS classes are hashed** (`styles__MatchLink-sc-cf17d301-9`) and change every
-  deploy. Nothing here depends on them — the only selector is the `href` shape.
+  deploy. Nothing here depends on them - see "Never select on FACEIT CSS classes" in
+  [CONTRIBUTING.md](CONTRIBUTING.md) for what it does depend on.
 
 ## Tuning
 
@@ -91,6 +110,8 @@ In `src/content.js`:
 | `RENDER_SCALE` | `5` | CSS upscale of the pixel-exact canvas |
 | `REFERENCE_HEIGHT` | `1080` | Game resolution the crosshair is drawn for |
 | `HOVER_DELAY_MS` | `180` | Delay before firing the request on hover |
+
+`MAX_MATCHES` in `src/matchStore.js` sets how many matches the cache keeps.
 
 ## License
 

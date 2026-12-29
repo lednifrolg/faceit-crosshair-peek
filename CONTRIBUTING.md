@@ -19,6 +19,12 @@ when the path matching changes.
 Worth hovering at least one match with no advanced stats (an unparsed demo) to confirm it
 says so rather than failing silently.
 
+Then click through to a match room and check the lineup under the banner on both Overview and
+Stats, **and again after a reload**: from the cache it is placed while the page is still
+rendering, which is a different order of events. The network panel should show no new
+`scoreboard-summary` request for a match you have already seen. On the profile, check the
+crosshair under the player card.
+
 ## Releasing
 
 1. Bump `version` in `src/manifest.json`.
@@ -54,8 +60,16 @@ manifest first.
   narrower match pattern would never inject when you reach a profile by clicking through.
   The cost is bought back at runtime by the activation gate at the bottom of `content.js`.
 - **Never select on FACEIT CSS classes** — they're hashed
-  (`styles__MatchLink-sc-cf17d301-9`) and change every deploy. The only DOM contract is
-  the `href` shape.
+  (`styles__MatchLink-sc-cf17d301-9`) and change every deploy. The DOM contract is the
+  `href` shape, plus two landmarks: the match banner is found by team name relative to the
+  room's Overview link (`findBanner()`), and the player card by the nickname `h1` inside an
+  `aside` (`findPlayerCard()`). If either moves, that feature shows nothing; hovering is
+  unaffected.
+- **Injected nodes get put back.** React replaces parts of the page whenever it likes, so a
+  `MutationObserver` re-inserts the lineup or the profile crosshair when it goes missing. It
+  must never start a request by itself: automatic lookups happen once per visit.
+- **Only finished matches with crosshairs are stored.** Anything else can still change. If you
+  change the shape `toMatch()` returns, bump `FORMAT` in `matchStore.js`.
 - **`parseCode()` fails open.** On a bad pattern or checksum it returns its own
   `defaultSettings` *by reference*, which render as a plausible green crosshair —
   i.e. someone else's. `parseShareCode()` guards this with an identity comparison; don't
