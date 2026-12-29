@@ -103,7 +103,7 @@ player's crosshair as an image in a popup.
 ```
 The extension's entire function is to annotate faceit.com match rows, so it needs to run on
 faceit.com to detect the hovered match and to read the match's crosshair data from FACEIT's
-own public endpoints on the same origin.
+own endpoints on the same origin.
 
 The match pattern covers all of www.faceit.com rather than just the profile paths because
 FACEIT is a single-page application: navigating to a profile from elsewhere on the site is a
@@ -122,8 +122,9 @@ loads or executes external script.
 
 **Data usage** — certify collection of **none** of the listed categories.
 The extension has no storage, sends no data anywhere, and has no analytics or telemetry.
-The only network requests are same-origin reads of faceit.com's public match endpoints,
-made with `credentials: "omit"` so they carry no cookies or session.
+The only network requests are same-origin reads of faceit.com's own match endpoints. The
+browser attaches the user's existing faceit.com session to them, as it does for the site's own
+requests; the extension never reads, stores or forwards those cookies.
 
 **Privacy policy URL:** not required — no user data is collected.
 
