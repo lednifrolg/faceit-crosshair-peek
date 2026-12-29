@@ -23,7 +23,8 @@ There is no build step. `src/` is the extension.
 
 ## How it works
 
-Two public FACEIT endpoints, no auth, no API key, no scraping of the match page:
+Two FACEIT endpoints, no API key, no scraping of the match page. Requests carry your own
+faceit.com session, the same way the site calls them itself:
 
 ```
 GET /api/statistics/v1/cs2/matches/{matchId}/match-rounds/1/scoreboard-summary?statsType=2
@@ -58,6 +59,9 @@ a match row. Responses are cached per match ID and die with the tab.
 
 - **Not every match has advanced stats.** FACEIT only has crosshairs where the demo was
   parsed. Those matches show "no advanced stats for this match".
+- **Log in to FACEIT.** Anonymous visitors get a very small request allowance on the stats
+  endpoint, and some matches are refused to them entirely. Going over the allowance can block
+  the endpoint for about an hour; the popup says how long is left and sends nothing until then.
 - **The API returns two key casings.** Some matches come back `playerId` / `elo_delta`,
   others `player_id` / `eloDelta`. `pick()` in `content.js` reads both. Don't "clean this
   up" — it will silently break on roughly half of all matches.

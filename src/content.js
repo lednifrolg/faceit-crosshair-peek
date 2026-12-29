@@ -17,6 +17,7 @@
   const HOVER_DELAY_MS = 180;
   const RENDER_SCALE = 5;          // CSS upscale of the pixel-exact canvas
   const REFERENCE_HEIGHT = 1080;   // game resolution the crosshair is drawn for
+  const DEFAULT_COOLDOWN_S = 60;   // wait after a 429 that doesn't say how long to wait
 
   const renderer = new CS2CrosshairRenderer();
 
@@ -33,15 +34,32 @@
 
   // --------------------------------------------------------------- fetching
 
+  /* Send the visitor's own session, exactly as FACEIT's frontend does for these endpoints.
+   * Without cookies every hover looks like an anonymous client: Cloudflare intermittently
+   * answers with a challenge page, and some matches are refused outright. */
   async function getJson(url) {
-    const res = await fetch(url, { credentials: "omit" });
+    const res = await fetch(url, { credentials: "same-origin" });
     if (!res.ok) {
       const err = new Error(`${res.status} ${url}`);
       err.status = res.status;
+      err.challenged = res.headers.get("cf-mitigated") === "challenge";
+      if (res.status === 429) err.retryAt = Date.now() + cooldownSeconds(res.headers) * 1000;
       throw err;
     }
     return res.json();
   }
+
+  function cooldownSeconds(headers) {
+    for (const name of ["retry-after", "ratelimit-reset"]) {
+      const seconds = Number(headers.get(name));
+      if (seconds > 0) return seconds;
+    }
+    return DEFAULT_COOLDOWN_S;
+  }
+
+  /* The last 429 from the scoreboard endpoint. Until it expires, hovers fail locally instead
+   * of sending requests FACEIT has already said it will refuse. */
+  let rateLimit = null;
 
   /** The API returns camelCase on some matches and snake_case on others. */
   const pick = (obj, ...keys) => {
@@ -74,6 +92,7 @@
 
   function getMatch(matchId) {
     if (matchCache.has(matchId)) return matchCache.get(matchId);
+    if (rateLimit && Date.now() < rateLimit.retryAt) return Promise.reject(rateLimit);
 
     const id = encodeURIComponent(matchId);
     const p = (async () => {
@@ -81,7 +100,10 @@
         getJson(
           `/api/statistics/v1/cs2/matches/${id}` +
             `/match-rounds/1/scoreboard-summary?statsType=2`
-        ),
+        ).catch((err) => {
+          if (err.status === 429) rateLimit = err;
+          throw err;
+        }),
         getJson(`/api/match/v4/match/${id}`).catch(() => null),
       ]);
 
@@ -299,6 +321,19 @@
     popup = null;
   }
 
+  function failureText(err) {
+    if (err?.status === 404) return "no advanced stats for this match";
+    if (err?.status === 429) {
+      const minutes = Math.max(1, Math.ceil((err.retryAt - Date.now()) / 60_000));
+      return `FACEIT rate limit reached - try again in ${minutes} min`;
+    }
+    if (err?.challenged) return "FACEIT wants to check your browser - reload the page";
+    if (err?.status === 401 || err?.status === 403) {
+      return "FACEIT refused this match - check that you're logged in";
+    }
+    return "couldn't load crosshairs - try again";
+  }
+
   async function showFor(anchor, matchId) {
     const my = ++token;
     const el = ensurePopup();
@@ -314,11 +349,7 @@
       if (my !== token) return;
       el.textContent = "";
       el.classList.remove("fcp-loading");
-      el.append(status(
-        err?.status === 404
-          ? "no advanced stats for this match"
-          : "couldn't load crosshairs — try again"
-      ));
+      el.append(status(failureText(err)));
       position(el, anchor);
       return;
     }

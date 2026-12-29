@@ -45,6 +45,11 @@ manifest first.
 - **`pick()` reads two key casings** (`playerId`/`player_id`, `elo_delta`/`eloDelta`).
   The scoreboard endpoint genuinely returns both. Normalising to one silently breaks
   roughly half of all matches, and it fails as "unknown" names rather than an error.
+- **`getJson()` sends cookies** (`credentials: "same-origin"`) on purpose. With `"omit"`
+  every hover looks like an anonymous client, and Cloudflare intermittently answers the stats
+  endpoint with a challenge page (403, `cf-mitigated: challenge`) that a `fetch` can't pass.
+- **A 429 stops all hovers until it expires.** Don't replace that with a retry: `retry-after`
+  on the stats endpoint has been seen at close to an hour.
 - **The manifest matches all of `www.faceit.com/*`** on purpose. FACEIT is an SPA, so a
   narrower match pattern would never inject when you reach a profile by clicking through.
   The cost is bought back at runtime by the activation gate at the bottom of `content.js`.
