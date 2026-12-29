@@ -18,7 +18,7 @@ FACEIT Crosshair Peek
 **Summary** (132 char limit — must match `description` in `manifest.json`)
 
 ```
-Hover a match on a FACEIT profile to preview every player's CS2 crosshair, rendered from their share code.
+See every player's CS2 crosshair on FACEIT: in the match room, on any match you hover, and on player profiles.
 ```
 
 **Category:** Tools
@@ -27,18 +27,21 @@ Hover a match on a FACEIT profile to preview every player's CS2 crosshair, rende
 **Detailed description**
 
 ```
-See every player's actual CS2 crosshair without leaving the profile page.
+See every player's actual CS2 crosshair, right on the FACEIT page you're looking at.
 
 FACEIT already records each player's crosshair for every match, but it's buried: you have
 to open the match room, switch to Stats, switch to the Advanced tab, and copy out a share
 code that means nothing until you paste it into the game.
 
-FACEIT Crosshair Peek puts it one hover away. Point at any match row on a player's profile
-and you get all ten players' crosshairs, drawn to scale, side by side.
+FACEIT Crosshair Peek draws them for you. Open a match room and all ten crosshairs are there
+under the match banner. Point at any match row on a player's profile and the same ten pop up.
+And every profile shows the crosshair that player used in their latest match.
 
 FEATURES
 
-• Hover any match row to see all ten crosshairs at once
+• All ten crosshairs in the match room, on every tab, with nothing to click
+• Hover any match row on a profile to see all ten at once
+• The player's crosshair from their latest match, right on their profile
 • Rendered, not just the share code — using CS2's own pixel math, so what you see matches
   what the player actually sees at 1080p
 • Works on the match history and on the recent matches list on the profile overview
@@ -50,13 +53,14 @@ HOW IT WORKS
 
 The extension reads the crosshair data FACEIT already publishes for a match, decodes the
 share code, and draws it to a canvas. It runs only on faceit.com, and only makes a request
-when you actually hover a match row. Results are cached for as long as the tab is open.
+when you open a match room or a profile, or hover a match row. Matches you have already seen
+are remembered on your computer, so they show instantly and are not requested again.
 
 PRIVACY
 
 No accounts, no tracking, no analytics, no data collection of any kind. The extension has
-no background process and no storage — close the tab and nothing of it remains. It requests
-no Chrome permissions at all beyond running on faceit.com.
+no background process. It keeps the last 500 matches you looked at in its own storage on your
+computer, never sends them anywhere, and Chrome deletes them when you remove the extension.
 
 It is also fully open source and GPL-3 licensed:
 https://github.com/lednifrolg/faceit-crosshair-peek
@@ -93,27 +97,38 @@ upscaling the popup — upscaled screenshots look blurry and get flagged as low 
 
 ```
 The extension has one purpose: to display CS2 crosshair settings for players in a FACEIT
-match. When the user hovers a match row on a faceit.com profile page, it retrieves the
-crosshair share codes FACEIT publishes for that match, decodes them, and renders each
-player's crosshair as an image in a popup.
+match. When the user opens a match room or a player profile on faceit.com, or hovers a match
+row on a profile, it retrieves the crosshair share codes FACEIT publishes for that match,
+decodes them, and renders each player's crosshair as an image on the page.
+```
+
+**Justification - `storage`**
+
+```
+Used only as a local cache of matches the user has already viewed: match IDs, team names,
+scores, and each player's FACEIT ID, nickname, kills, deaths and crosshair share code, all of
+which FACEIT publishes. A finished match never changes, so caching it avoids requesting the
+same data from FACEIT again. The cache is limited to 500 matches, stays on the user's device
+and is never transmitted.
 ```
 
 **Justification — host access to `https://www.faceit.com/*`**
 
 ```
-The extension's entire function is to annotate faceit.com match rows, so it needs to run on
-faceit.com to detect the hovered match and to read the match's crosshair data from FACEIT's
-own endpoints on the same origin.
+The extension's entire function is to annotate faceit.com matches and profiles, so it needs
+to run on faceit.com to detect which match or profile is open or hovered, and to read the
+match's crosshair data from FACEIT's own endpoints on the same origin.
 
 The match pattern covers all of www.faceit.com rather than just the profile paths because
 FACEIT is a single-page application: navigating to a profile from elsewhere on the site is a
 client-side route change with no document load, so a content script scoped to the profile
 paths would never be injected. To keep this from having any cost elsewhere on the site, the
-script attaches its event listeners only while the user is actually on a player profile and
-removes them on leaving. Off a profile it holds no listeners, no injected DOM and no timers.
+script attaches its event listeners only while the user is actually on a player profile or in
+a match room and removes them on leaving. Anywhere else it holds one navigation listener, no
+injected DOM and no timers.
 
-The extension requests no Chrome permissions beyond this host access — no storage, no
-tabs, no background service worker.
+Beyond this host access the extension requests only the storage permission - no tabs, no
+background service worker.
 ```
 
 **Remote code:** No, I am not using remote code.
@@ -121,12 +136,14 @@ All logic is in the package. The extension fetches only JSON data from faceit.co
 loads or executes external script.
 
 **Data usage** — certify collection of **none** of the listed categories.
-The extension has no storage, sends no data anywhere, and has no analytics or telemetry.
+The extension sends no data anywhere and has no analytics or telemetry. Its storage is a local
+cache of match data that FACEIT publishes, and it never leaves the device.
 The only network requests are same-origin reads of faceit.com's own match endpoints. The
 browser attaches the user's existing faceit.com session to them, as it does for the site's own
 requests; the extension never reads, stores or forwards those cookies.
 
-**Privacy policy URL:** not required — no user data is collected.
+**Privacy policy URL:** not required as long as no user data is collected. The match cache is
+new since the last submission, so check the dashboard's current wording before relying on this.
 
 ---
 
@@ -136,7 +153,7 @@ requests; the extension never reads, stores or forwards those cookies.
 - [ ] 1280×800 screenshot produced
 - [ ] Zip downloaded from the GitHub release (not hand-zipped from `src/`)
 - [ ] Listing copy above pasted in
-- [ ] Single purpose + host justification pasted in
+- [ ] Single purpose + storage + host justifications pasted in
 - [ ] Data usage certified as "no data collected"
 - [ ] Distribution set to Public
 - [ ] Submitted for review — expect a few days, sometimes longer for a first submission

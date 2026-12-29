@@ -125,3 +125,145 @@
   border-color: #7ec850;
   color: #7ec850;
 }
+
+/* Match room lineup and the profile's latest crosshair. Unlike the popup these sit inside
+ * FACEIT's own layout, so they take its font and follow its widths. */
+
+.fcp-lineup {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 24px;
+  width: 100%;
+  max-width: 1480px; /* the match banner's own width */
+  margin: 16px auto 0;
+  padding: 12px 16px 14px;
+  border: 1px solid #2c2c2c;
+  border-radius: 10px;
+  background: #131313;
+  font-family: inherit;
+  color: #e8e8e8;
+}
+
+.fcp-lineup-team {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.fcp-lineup-head {
+  margin-bottom: 8px;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #9a9a9a;
+}
+
+.fcp-lineup-tiles {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fcp-tile {
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 6px;
+  overflow: hidden;
+  border: 1px solid #2e2e2e;
+  border-radius: 6px;
+  background: #1c1c1c;
+  color: #e8e8e8;
+  font: inherit;
+  cursor: pointer;
+}
+
+.fcp-tile .fcp-xhair {
+  margin-bottom: 6px;
+  border-radius: 0;
+}
+
+.fcp-tile-name {
+  display: block;
+  overflow: hidden;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fcp-tile:hover:not(:disabled) {
+  border-color: #ff5500;
+}
+
+.fcp-tile:disabled {
+  cursor: default;
+}
+
+.fcp-tile.fcp-copied {
+  border-color: #7ec850;
+  color: #7ec850;
+}
+
+.fcp-lineup .fcp-status {
+  padding: 0;
+}
+
+.fcp-retry {
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px solid #2e2e2e;
+  border-radius: 5px;
+  background: #1c1c1c;
+  color: #e8e8e8;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fcp-retry:hover {
+  border-color: #ff5500;
+}
+
+.fcp-latest {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #2c2c2c;
+  border-radius: 10px;
+  background: #131313;
+  font-family: inherit;
+  color: #e8e8e8;
+}
+
+.fcp-latest .fcp-xhair {
+  flex: none;
+  width: 72px;
+}
+
+.fcp-latest-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.fcp-latest-label {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.fcp-latest .fcp-code {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+}
